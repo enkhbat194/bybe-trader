@@ -73,12 +73,13 @@ jobs:
           OctoBot tentacles --install --location any_platform.zip --all
           python -c 'import sys; sys.path.insert(0, "."); from octobot.bybe_runtime_validation import run; run()'
       - name: Real paper simulator market-fill regression
+        timeout-minutes: 4
         env:
           DISABLE_SENTRY: 'True'
           ALLOW_UNSIGNED_TENTACLES: 'true'
         run: |
           OctoBot tentacles --install --location output/any_platform.zip --all
-          python -m pytest tests/test_bybe_paper_fill.py -q -s --timeout=120
+          timeout --signal=TERM --kill-after=10s 150s python -m pytest tests/test_bybe_paper_fill.py -q -s --timeout=120 --timeout-method=thread
       - uses: actions/upload-artifact@v7
         with:
           name: bybe-local-tentacles
