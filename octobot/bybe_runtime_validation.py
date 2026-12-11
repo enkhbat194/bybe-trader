@@ -8,6 +8,7 @@ import decimal
 import logging
 import os
 import socket
+import threading
 import time
 import unittest
 from types import SimpleNamespace as NS
@@ -17,10 +18,41 @@ D = decimal.Decimal
 
 
 def run():
-    # The smoke gate is deliberately offline, including DNS and socket connects.
+    # Windows asyncio uses a loopback TCP socketpair internally. Permit only
+    # numeric loopback connects during that synchronous, thread-local operation.
+    # All normal socket connects (including loopback) and DNS remain forbidden.
+    original_socketpair = socket.socketpair
+    original_connect = socket.socket.connect
+    original_connect_ex = socket.socket.connect_ex
+    internal = threading.local()
+
     def blocked(*args, **kwargs):
         raise AssertionError("Network forbidden in BYBE offline runtime validation")
-    with patch.object(socket.socket, "connect", blocked), patch.object(socket.socket, "connect_ex", blocked), patch.object(socket, "getaddrinfo", blocked):
+
+    def guarded_socketpair(*args, **kwargs):
+        previous = getattr(internal, "active", False)
+        internal.active = True
+        try:
+            return original_socketpair(*args, **kwargs)
+        finally:
+            internal.active = previous
+
+    def guarded_connect(sock, address):
+        if (getattr(internal, "active", False)
+                and isinstance(address, tuple) and address[0] in ("127.0.0.1", "::1")):
+            return original_connect(sock, address)
+        return blocked()
+
+    def guarded_connect_ex(sock, address):
+        if (getattr(internal, "active", False)
+                and isinstance(address, tuple) and address[0] in ("127.0.0.1", "::1")):
+            return original_connect_ex(sock, address)
+        return blocked()
+
+    with (patch.object(socket, "socketpair", guarded_socketpair),
+          patch.object(socket.socket, "connect", guarded_connect),
+          patch.object(socket.socket, "connect_ex", guarded_connect_ex),
+          patch.object(socket, "getaddrinfo", blocked)):
         from tentacles.Trading.Mode.ai_trading_mode import ai_index_trading as mode
         from tentacles.Services.Services_feeds.coindesk_service_feed import coindesk_feed as feed
         from tentacles.Services.Services_bases.gpt_service import nvidia_governor
@@ -60,6 +92,23 @@ def run():
             async def submit(self, data=None):
                 return await self.consumer.create_new_orders(None, None, EvaluatorStates.NEUTRAL.value,
                     data=data if data is not None else dict(self.details, _bybe_permit_id=7))
+
+            async def test_offline_guard_allows_internal_socketpair_only(self):
+                first, second = socket.socketpair()
+                try:
+                    first.sendall(b"bybe")
+                    self.assertEqual(second.recv(4), b"bybe")
+                finally:
+                    first.close()
+                    second.close()
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                    for address in (("127.0.0.1", 1), ("192.0.2.1", 443)):
+                        with self.assertRaisesRegex(AssertionError, "Network forbidden"):
+                            sock.connect(address)
+                        with self.assertRaisesRegex(AssertionError, "Network forbidden"):
+                            sock.connect_ex(address)
+                with self.assertRaisesRegex(AssertionError, "Network forbidden"):
+                    socket.getaddrinfo("example.invalid", 443)
 
             async def test_valid_paper_permit_is_single_use(self):
                 self.grant()
