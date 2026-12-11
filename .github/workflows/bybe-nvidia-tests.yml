@@ -1,0 +1,26 @@
+name: BYBE NVIDIA Governor Tests
+on:
+  push:
+    branches: ['fix/nvidia-request-governor']
+  pull_request:
+    paths:
+      - 'packages/tentacles/Services/Services_bases/gpt_service/**'
+      - '.github/workflows/bybe-nvidia-tests.yml'
+permissions:
+  contents: read
+jobs:
+  offline-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python -m pip install httpx==0.28.1
+      - name: Compile changed source
+        run: python -m py_compile packages/tentacles/Services/Services_bases/gpt_service/{gpt,nvidia_governor}.py
+      - name: Run isolated offline tests
+        run: python packages/tentacles/Services/Services_bases/gpt_service/tests/test_nvidia_governor.py -v
