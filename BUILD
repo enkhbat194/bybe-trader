@@ -32,6 +32,7 @@ resources(
 )
 
 PACKAGE_SOURCES = [
+    "packages/agents:octobot_agents",
     "packages/async_channel:async_channel",
     "packages/backtesting:octobot_backtesting",
     "packages/commons:octobot_commons",

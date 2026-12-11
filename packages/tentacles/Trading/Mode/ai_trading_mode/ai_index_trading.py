@@ -18,6 +18,8 @@ import typing
 import time
 import asyncio
 import decimal
+import copy
+import octobot_trading.enums as trading_enums
 from datetime import datetime
 
 import octobot_commons.enums as commons_enums
@@ -354,7 +356,7 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
         2. Risk agent - evaluates portfolio risk based on signals
         3. Distribution agent - makes final allocation decisions
         """        
-        if not trading_api.is_trader_simulated(self.exchange_manager):
+        if not paper_spot_only(self.exchange_manager):
             self.logger.warning("BYBE validation phase: AI live orders blocked")
             return
         if self.trading_mode._bybe_permit is not None and time.monotonic() > self.trading_mode._bybe_permit["expires"]:
@@ -371,11 +373,13 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
         
         # Build state
         started = time.monotonic()
+        snapshot = self._holdings_snapshot()
         state = self._build_agent_state()
         if state["orders"]["open_orders"]:
             self.logger.warning("BYBE skips analysis with open orders")
             return
-        snapshot = self._holdings_snapshot()
+        if not bybe_safety.same_holdings(snapshot, self._holdings_snapshot()):
+            return
         
         if self.trading_mode.config.get(AIIndexTradingMode.USE_DEEP_AGENT_KEY, False):
             self.logger.warning("BYBE Deep Agent execution is not validated; skipping")
@@ -559,7 +563,7 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
         if permit is None or time.monotonic() > permit["expires"]:
             self.trading_mode._bybe_permit = None
             return
-        if not trading_api.is_trader_simulated(self.exchange_manager):
+        if not paper_spot_only(self.exchange_manager):
             self.trading_mode._bybe_permit = None
             return
         try:
@@ -582,12 +586,18 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
         if permit is None or time.monotonic() > permit["expires"]:
             self.trading_mode._bybe_permit = None
             return
+        if "details" in permit:
+            return
+        if not paper_spot_only(self.exchange_manager):
+            self.trading_mode._bybe_permit = None
+            return
         details = dict(rebalance_details)
+        permit["details"] = copy.deepcopy(details)
         details["_bybe_permit_id"] = permit["id"]
         await super()._trigger_rebalance(details, dependencies)
 
     async def _submit_validated_targets(self, targets, snapshot):
-        if not trading_api.is_trader_simulated(self.exchange_manager):
+        if not paper_spot_only(self.exchange_manager):
             return
         if not bybe_safety.same_holdings(snapshot, self._holdings_snapshot()):
             return
@@ -605,13 +615,20 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
         self.trading_mode._bybe_permit = {
             "id": time.monotonic_ns(),
             "expires": time.monotonic() + bybe_safety.PERMIT_TTL,
-            "holdings": snapshot,
+            "holdings": copy.deepcopy(snapshot),
+            "targets": copy.deepcopy(self.trading_mode.ratio_per_asset),
         }
         try:
             await self.ensure_index()
         except BaseException:
             self.trading_mode._bybe_permit = None
             raise
+
+
+def paper_spot_only(exchange_manager):
+    return (trading_api.is_trader_simulated(exchange_manager) is True
+            and exchange_manager.is_future is False
+            and exchange_manager.is_option is False)
 
 
 def portfolio_snapshot(exchange_manager):
@@ -630,20 +647,27 @@ class AIIndexTradingModeConsumer(index_trading.IndexTradingModeConsumer):
 
     async def create_new_orders(self, symbol, final_note, state, **kwargs):
         permit = self.trading_mode._bybe_permit
-        self.trading_mode._bybe_permit = None
         details = kwargs.get(self.CREATE_ORDER_DATA_PARAM, {})
-        if (not trading_api.is_trader_simulated(self.exchange_manager)
+        if (not paper_spot_only(self.exchange_manager)
                 or permit is None or not isinstance(details, dict)
                 or details.get("_bybe_permit_id") != permit["id"]
-                or time.monotonic() > permit["expires"]):
+                or time.monotonic() > permit["expires"]
+                or state != trading_enums.EvaluatorStates.NEUTRAL.value
+                or self.trading_mode.is_processing_rebalance):
             self.logger.warning("BYBE rejected missing, expired or non-paper authorization")
+            return []
+        # Consume before the first await. A replay cannot reach the order boundary.
+        self.trading_mode._bybe_permit = None
+        submitted = {k: v for k, v in details.items() if k != "_bybe_permit_id"}
+        if ("details" not in permit or submitted != permit["details"]
+                or permit["targets"] != self.trading_mode.ratio_per_asset):
             return []
         try:
             if not bybe_safety.same_holdings(permit["holdings"], portfolio_snapshot(self.exchange_manager)):
                 return []
         except Exception:
             return []
-        kwargs[self.CREATE_ORDER_DATA_PARAM] = {k: v for k, v in details.items() if k != "_bybe_permit_id"}
+        kwargs[self.CREATE_ORDER_DATA_PARAM] = submitted
         return await super().create_new_orders(symbol, final_note, state, **kwargs)
 
 

@@ -1,6 +1,13 @@
 name: BYBE Windows Build
 on:
   workflow_dispatch:
+  push:
+    branches: ['fix/nvidia-request-governor']
+    paths:
+      - '.github/workflows/bybe-windows.yml'
+      - 'octobot/bybe_runtime_validation.py'
+      - 'scripts/bybe_verify_source.py'
+      - 'BUILD'
 
 permissions:
   contents: read
@@ -50,10 +57,24 @@ jobs:
           mkdir -p output
           OctoBot tentacles -d packages/tentacles -p any_platform.zip
           test -s output/any_platform.zip
+      - name: Verify critical source bytes and run installed runtime integration
+        env:
+          DISABLE_SENTRY: 'True'
+          ALLOW_UNSIGNED_TENTACLES: 'true'
+          PYTHONPATH: ''
+        run: |
+          python scripts/bybe_verify_source.py dist/octobot-*.whl output/any_platform.zip > output/SOURCE_LOCK.json
+          mkdir -p "$RUNNER_TEMP/bybe-offline"
+          cp output/any_platform.zip "$RUNNER_TEMP/bybe-offline/"
+          cd "$RUNNER_TEMP/bybe-offline"
+          OctoBot tentacles --install --location any_platform.zip --all
+          python -c 'import sys; sys.path.insert(0, "."); from octobot.bybe_runtime_validation import run; run()'
       - uses: actions/upload-artifact@v7
         with:
           name: bybe-local-tentacles
-          path: output/any_platform.zip
+          path: |
+            output/any_platform.zip
+            output/SOURCE_LOCK.json
           if-no-files-found: error
           retention-days: 7
 
@@ -98,11 +119,27 @@ jobs:
         with:
           name: bybe-local-tentacles
           path: bundle
+      - name: Frozen Windows offline runtime gate
+        env:
+          ALLOW_UNSIGNED_TENTACLES: 'true'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $exe = (Resolve-Path OctoBot_windows.exe).Path
+          $isolated = Join-Path $env:RUNNER_TEMP 'bybe-frozen-offline'
+          New-Item -ItemType Directory -Path $isolated | Out-Null
+          Copy-Item bundle/any_platform.zip $isolated
+          Push-Location $isolated
+          try {
+            & $exe tentacles --install --location any_platform.zip --all
+            & $exe --bybe-self-test
+          } finally { Pop-Location }
       - name: Prepare test bundle and SHA256
         run: |
           $ErrorActionPreference = 'Stop'
           Copy-Item OctoBot_windows.exe bundle/BYBE_Trader_windows_x64.exe
           Copy-Item LICENSE bundle/LICENSE
+          Copy-Item scripts/BYBE-Update.ps1 bundle/BYBE-Update.ps1
           Set-Content -Path bundle/SOURCE_COMMIT.txt -Value $env:GITHUB_SHA
           $lines = Get-ChildItem bundle -File | Sort-Object Name | ForEach-Object {
             "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)"
