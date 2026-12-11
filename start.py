@@ -15,7 +15,12 @@
 #  License along with OctoBot. If not, see <https://www.gnu.org/licenses/>.
 import sys
 
-from octobot.cli import main
-
 if __name__ == '__main__':
-    main(sys.argv[1:])
+    if sys.argv[1:] == ['--bybe-self-test']:
+        import os
+        sys.path.insert(0, os.getcwd())
+        from octobot.bybe_runtime_validation import run
+        run()
+    else:
+        from octobot.cli import main
+        main(sys.argv[1:])

@@ -16,6 +16,8 @@
 import asyncio
 import aiohttp
 import typing
+import os
+import time
 
 import octobot_commons.enums as commons_enums
 import octobot_commons.constants as commons_constants
@@ -43,6 +45,7 @@ class CoindeskServiceFeed(service_feeds.AbstractServiceFeed):
         self.coindesk_language = config.get(services_constants.CONFIG_COINDESK_LANGUAGE, "en")
         self.coindesk_topics = []
         self.data_cache = {}
+        self._bybe_auth_blocked_until = {}
         self.refresh_time_frame = commons_enums.TimeFrames.ONE_DAY
         self.listener_task = None
 
@@ -73,6 +76,21 @@ class CoindeskServiceFeed(service_feeds.AbstractServiceFeed):
         new_unique = [item for item in new_values if id_getter(item) not in existing_ids]
         return existing + new_unique
 
+    def _bybe_topic_available(self, topic):
+        if os.getenv("BYBE_DISABLE_COINDESK", "").lower() in ("1", "true", "yes"):
+            self.data_cache.pop(topic, None)
+            return False
+        return time.monotonic() >= self._bybe_auth_blocked_until.get(topic, 0)
+
+    def _bybe_handle_auth_failure(self, topic, status):
+        if status not in (401, 403):
+            return False
+        self.data_cache.pop(topic, None)
+        self._bybe_auth_blocked_until[topic] = time.monotonic() + 3600
+        self.logger.warning("CoinDesk %s unavailable (HTTP %s); no data published, retry paused for 1 hour",
+                            topic, status)
+        return True
+
     def _get_marketcap_api_url(self, limit: typing.Optional[int] = 2000):
         return f"https://data-api.coindesk.com/overview/v1/historical/marketcap/all/assets/days?limit={limit}&response_format=JSON"
 
@@ -82,7 +100,12 @@ class CoindeskServiceFeed(service_feeds.AbstractServiceFeed):
         start_timestamp: typing.Optional[float] = None,
         end_timestamp: typing.Optional[float] = None,
     ) -> bool:
+        topic = services_constants.COINDESK_TOPIC_MARKETCAP
+        if not self._bybe_topic_available(topic):
+            return False
         async with session.get(self._get_marketcap_api_url()) as response:
+            if self._bybe_handle_auth_failure(topic, response.status):
+                return False
             if response.status != 200:
                 self.logger.error(f"Coindesk API request failed with status: {response.status}")
                 return False
@@ -123,7 +146,12 @@ class CoindeskServiceFeed(service_feeds.AbstractServiceFeed):
         start_timestamp: typing.Optional[float] = None,
         end_timestamp: typing.Optional[float] = None,
     ) -> bool:
+        topic = services_constants.COINDESK_TOPIC_NEWS
+        if not self._bybe_topic_available(topic):
+            return False
         async with session.get(self._get_news_api_url(limit)) as response:
+            if self._bybe_handle_auth_failure(topic, response.status):
+                return False
             if response.status != 200:
                 self.logger.error(f"API request failed with status: {response.status}")
                 return False
@@ -179,7 +207,7 @@ class CoindeskServiceFeed(service_feeds.AbstractServiceFeed):
             return True
 
     def get_data_cache(self, current_time: float, key: typing.Optional[str] = None):
-        if self.data_cache is None:
+        if self.data_cache is None or (key is not None and not self._bybe_topic_available(key)):
             return None
 
         # Normalize current_time to seconds for comparisons

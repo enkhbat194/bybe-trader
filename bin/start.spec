@@ -42,7 +42,7 @@ a = Analysis(
       "tulipy",
       "asyncpraw", "simplifiedpytrends", "simplifiedpytrends.exceptions", "simplifiedpytrends.request",
       "pyngrok", "pyngrok.ngrok", "openai",
-      "flask", "flask_login", "flask_wtf", "flask_socketio", "flask_cors",
+      "flask", "flask_login", "flask_wtf", "flask_cors",
       # Tentacles (excluded from Analysis) — ASGI stack per packages/services/full_requirements.txt
       "asgiref.sync", "asgiref.wsgi",
       "uvicorn", "uvicorn.config", "uvicorn.server",
@@ -56,9 +56,8 @@ a = Analysis(
       "pydantic", "mcp",
       "dbos", "fastapi", "passlib", "fastapi.staticfiles",
       "web3",
-      "ccxt", "ccxt.async_support", "ccxt.pro", "order_book", "cmath", "cryptography", "websockets", "yarl", "idna", "sortedcontainers",
-      "websockets.legacy", "websockets.legacy.auth", "websockets.legacy.client", "websockets.legacy.compatibility",
-      "websockets.legacy.framing", "websockets.legacy.handshake", "websockets.legacy.http", "websockets.legacy.protocol",
+      "ccxt", "ccxt.async_support", "ccxt.pro", "cmath", "cryptography", "websockets", "yarl", "idna", "sortedcontainers",
+      "websockets.legacy", "websockets.legacy.auth", "websockets.legacy.client", "websockets.legacy.framing", "websockets.legacy.handshake", "websockets.legacy.http", "websockets.legacy.protocol",
       "websockets.legacy.server"
    ] + OCTOBOT_PACKAGES_FILES,
    excludes=["tentacles", "logs", "user"],

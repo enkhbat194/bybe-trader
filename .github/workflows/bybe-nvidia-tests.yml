@@ -1,0 +1,35 @@
+name: BYBE NVIDIA Governor Tests
+on:
+  push:
+    branches: ['fix/nvidia-request-governor']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  offline-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python -m pip install httpx==0.28.1
+      - name: Compile source
+        run: |
+          python -m compileall -q packages/tentacles/Trading/Mode/ai_trading_mode packages/tentacles/Evaluator/Strategies/ai_strategies_evaluator packages/tentacles/Agent/sub_agents packages/tentacles/Agent/teams/simple_ai_evaluator_agents_team packages/agents/octobot_agents/agent/channels packages/tentacles/Services/Services_bases/gpt_service packages/tentacles/Services/Services_feeds/coindesk_service_feed
+      - name: Governor tests
+        run: python packages/tentacles/Services/Services_bases/gpt_service/tests/test_nvidia_governor.py -v
+      - name: Safety and cache tests
+        run: python tests/test_bybe_stabilization.py -v
+  updater-offline:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - shell: pwsh
+        run: ./scripts/BYBE-Update.ps1 -SelfTest
