@@ -394,7 +394,7 @@ class CryptoLLMAIStrategyEvaluator(BaseLLMAIStrategyEvaluator):
 
         ai_service = await self._get_ai_service()
         if not ai_service:
-            self.eval_note = 0
+            self.eval_note = common_constants.START_PENDING_EVAL_NOTE
             final_eval_note_description = "Error: AIService not available"
             await self.evaluation_completed(
                 cryptocurrency=cryptocurrency,
@@ -402,7 +402,7 @@ class CryptoLLMAIStrategyEvaluator(BaseLLMAIStrategyEvaluator):
                 time_frame=None,
                 eval_note=self.eval_note,
                 eval_note_description=final_eval_note_description,
-                eval_time=0,
+                eval_time=self._get_exchange_current_time(exchange_name, matrix_id),
                 notify=True,
                 origin_consumer=self.consumer_instance,
             )
@@ -419,7 +419,7 @@ class CryptoLLMAIStrategyEvaluator(BaseLLMAIStrategyEvaluator):
             time_frame=None,
             eval_note=self.eval_note,
             eval_note_description=final_eval_note_description,
-            eval_time=0,
+            eval_time=self._get_exchange_current_time(exchange_name, matrix_id),
             notify=True,
             origin_consumer=self.consumer_instance,
         )
@@ -507,7 +507,7 @@ class GlobalLLMAIStrategyEvaluator(BaseLLMAIStrategyEvaluator):
 
         ai_service = await self._get_ai_service()
         if not ai_service:
-            self.eval_note = 0
+            self.eval_note = common_constants.START_PENDING_EVAL_NOTE
             final_eval_note_description = "Error: LLMService not available"
             self._has_evaluated = True
             await self.evaluation_completed(
@@ -516,7 +516,7 @@ class GlobalLLMAIStrategyEvaluator(BaseLLMAIStrategyEvaluator):
                 time_frame=None,
                 eval_note=self.eval_note,
                 eval_note_description=final_eval_note_description,
-                eval_time=0,
+                eval_time=self._get_exchange_current_time(exchange_name, matrix_id),
                 notify=True,
                 origin_consumer=self.consumer_instance,
             )
@@ -533,7 +533,7 @@ class GlobalLLMAIStrategyEvaluator(BaseLLMAIStrategyEvaluator):
             time_frame=None,
             eval_note=self.eval_note,
             eval_note_description=final_eval_note_description,
-            eval_time=0,
+            eval_time=self._get_exchange_current_time(exchange_name, matrix_id),
             notify=True,
             origin_consumer=self.consumer_instance,
         )

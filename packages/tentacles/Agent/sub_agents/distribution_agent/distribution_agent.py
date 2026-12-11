@@ -178,8 +178,11 @@ If an asset is the reference market (e.g., USDT/USD), you MUST still provide an 
 ## Allowed Assets
 {json.dumps(allowed_assets, indent=2)}
 
-## Current Distribution (percentages)
+## Current Distribution (actual holdings, percentages)
 {json.dumps(current_distribution, indent=2)}
+
+## Configured target (not actual holdings)
+{json.dumps(state.get("configured_target_distribution", {}), indent=2)}
 
 ## Signal Synthesis (from Signal Agent)
 {json.dumps(synthesis_data, indent=2, default=str)}
@@ -244,7 +247,7 @@ Remember:
         state = self._merge_predecessor_outputs(input_data)
         self.logger.debug(f"Starting {self.name}...")
 
-        if not state.get("signal_synthesis") and not state.get("risk_output"):
+        if not state.get("signal_synthesis") or not state.get("risk_output"):
             self.logger.warning(
                 f"{self.name} missing signal_synthesis and risk_output; skipping distribution."
             )
@@ -265,16 +268,8 @@ Remember:
                 )
                 distribution_output = DistributionOutput(**response_data)
             except Exception as e:
-                self.logger.warning(f"LLM call failed with error: {e}. Attempting to extract JSON from error message.")
-                extracted_json = DistributionOutput.recover_json_from_error(e)
-                if extracted_json:
-                    try:
-                        distribution_output = DistributionOutput(**extracted_json)
-                    except Exception as e2:
-                        self.logger.error(f"Failed to parse extracted JSON into DistributionOutput: {e2}")
-                        distribution_output = None
-                else:
-                    distribution_output = None
+                self.logger.warning("Distribution failed; no allocation authorized: %s", type(e).__name__)
+                distribution_output = None
             
             self.logger.debug(f"{self.name} completed successfully.")
             return {"distribution_output": distribution_output}
