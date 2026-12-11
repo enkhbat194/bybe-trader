@@ -8,6 +8,9 @@ on:
       - 'octobot/bybe_runtime_validation.py'
       - 'scripts/bybe_verify_source.py'
       - 'BUILD'
+      - 'bin/start.spec'
+      - 'tests/test_bybe_paper_fill.py'
+      - 'packages/tentacles/Trading/Mode/ai_trading_mode/**'
 
 permissions:
   contents: read
@@ -69,6 +72,13 @@ jobs:
           cd "$RUNNER_TEMP/bybe-offline"
           OctoBot tentacles --install --location any_platform.zip --all
           python -c 'import sys; sys.path.insert(0, "."); from octobot.bybe_runtime_validation import run; run()'
+      - name: Real paper simulator market-fill regression
+        env:
+          DISABLE_SENTRY: 'True'
+          ALLOW_UNSIGNED_TENTACLES: 'true'
+        run: |
+          OctoBot tentacles --install --location output/any_platform.zip --all
+          python -m pytest tests/test_bybe_paper_fill.py -q -s --timeout=120
       - uses: actions/upload-artifact@v7
         with:
           name: bybe-local-tentacles
@@ -112,7 +122,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          ./packages/binary/build_scripts/windows.ps1
+          ./packages/binary/build_scripts/windows.ps1 2>&1 | Tee-Object -FilePath bybe-build.log
+          if (Select-String -Path bybe-build.log -Pattern "ERROR: Hidden import .* not found" -Quiet) { throw 'Explicit PyInstaller hidden import missing' }
           if (!(Test-Path OctoBot_windows.exe)) { throw 'Expected Windows binary missing' }
           ./OctoBot_windows.exe --version
       - uses: actions/download-artifact@v8

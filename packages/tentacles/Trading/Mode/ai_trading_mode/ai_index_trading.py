@@ -641,7 +641,9 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
             for asset, weight in targets.items()
         }
         self.trading_mode.total_ratio_per_asset = decimal.Decimal(100)
-        self.trading_mode.indexed_coins = sorted(targets)
+        reference = trading_api.get_portfolio_reference_market(self.exchange_manager)
+        # Reference currency is already included by the planner, not a trading pair.
+        self.trading_mode.indexed_coins = sorted(asset for asset in targets if asset != reference)
         # The parent's initial-distribution refresh would overwrite this validated target.
         self.trading_mode.requires_initializing_appropriate_coins_distribution = False
         self.trading_mode._bybe_permit = {

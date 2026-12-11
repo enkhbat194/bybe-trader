@@ -232,6 +232,32 @@ def run():
                 self.assertEqual(await self.submit(), [])
                 self.rebalance.assert_not_awaited()
 
+            async def test_cash_target_not_registered_as_trading_pair(self):
+                producer = mode.AIIndexTradingModeProducer.__new__(mode.AIIndexTradingModeProducer)
+                producer.exchange_manager = self.exchange
+                producer.trading_mode = self.trading_mode
+                self.trading_mode.rebalance_actions_planner = object()
+                producer._holdings_snapshot = Mock(return_value={"USDT": D("100")})
+                producer.ensure_index = AsyncMock()
+                with patch.object(mode.trading_api, "get_portfolio_reference_market", return_value="USDT"):
+                    await producer._submit_validated_targets({"BTC": D(20), "ETH": D(20), "USDT": D(60)},
+                                                            {"USDT": D("100")}, 10)
+                self.assertEqual(self.trading_mode.indexed_coins, ["BTC", "ETH"])
+                self.assertEqual(self.trading_mode.ratio_per_asset["USDT"]["value"], D(60))
+                self.assertEqual(self.trading_mode.total_ratio_per_asset, D(100))
+                self.assertIsNotNone(self.trading_mode._bybe_permit)
+                producer.ensure_index.assert_awaited_once()
+
+            async def test_required_web_and_ai_imports(self):
+                import importlib
+                for name in ("flask", "flask_login", "flask_wtf", "flask_cors",
+                             "uvicorn", "starlette", "asgiref.wsgi", "websockets",
+                             "openai", "httpx", "ccxt", "sortedcontainers",
+                             "tentacles.Services.Interfaces.web_interface.web",
+                             "tentacles.Services.Interfaces.web_interface.websockets.server.asgi_composite",
+                             "tentacles.Services.Services_bases.gpt_service.gpt"):
+                    self.assertIsNotNone(importlib.import_module(name), name)
+
             async def test_actual_portfolio_valuation(self):
                 producer = mode.AIIndexTradingModeProducer.__new__(mode.AIIndexTradingModeProducer)
                 producer.exchange_manager = self.exchange
