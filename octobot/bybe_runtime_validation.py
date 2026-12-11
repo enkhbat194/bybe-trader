@@ -143,6 +143,46 @@ def run():
                     await producer.ensure_index()
                     parent.assert_not_awaited()
 
+            async def test_new_or_missing_strategy_revokes_pending_permit(self):
+                producer = mode.AIIndexTradingModeProducer.__new__(mode.AIIndexTradingModeProducer)
+                producer.trading_mode = self.trading_mode
+                producer._bybe_strategy_revision = 0
+                producer._global_strategy_data = {"old": [1]}
+                producer._crypto_strategy_data = {"BTC": {"old": [1]}}
+                producer._collect_global_strategy_data = Mock(return_value={"old": [1]})
+                producer._collect_crypto_strategy_data = Mock(return_value={"BTC": {"old": [1]}})
+                producer._trigger_crypto_analysis = AsyncMock()
+                self.grant()
+                await producer.set_final_eval("matrix", None, None, None, "test")
+                self.assertIsNotNone(self.trading_mode._bybe_permit)
+                self.assertEqual(producer._bybe_strategy_revision, 0)
+                producer._collect_crypto_strategy_data.return_value = {"BTC": {"new": [2]}}
+                await producer.set_final_eval("matrix", None, None, None, "test")
+                self.assertIsNone(self.trading_mode._bybe_permit)
+                self.assertEqual(producer._bybe_strategy_revision, 1)
+                self.assertEqual(await self.submit(), [])
+                self.grant()
+                producer._collect_global_strategy_data.return_value = {}
+                await producer.set_final_eval("matrix", None, None, None, "test")
+                self.assertIsNone(self.trading_mode._bybe_permit)
+                self.rebalance.assert_not_awaited()
+
+            async def test_strategy_collection_error_revokes_pending_permit(self):
+                producer = mode.AIIndexTradingModeProducer.__new__(mode.AIIndexTradingModeProducer)
+                producer.trading_mode = self.trading_mode
+                producer._bybe_strategy_revision = 0
+                producer._global_strategy_data = {"old": [1]}
+                producer._crypto_strategy_data = {"BTC": {"old": [1]}}
+                producer._collect_global_strategy_data = Mock(side_effect=RuntimeError("source unavailable"))
+                self.grant()
+                with self.assertRaises(RuntimeError):
+                    await producer.set_final_eval("matrix", None, None, None, "test")
+                self.assertIsNone(self.trading_mode._bybe_permit)
+                self.assertEqual(producer._global_strategy_data, {})
+                self.assertEqual(producer._crypto_strategy_data, {})
+                self.assertEqual(await self.submit(), [])
+                self.rebalance.assert_not_awaited()
+
             async def test_actual_portfolio_valuation(self):
                 producer = mode.AIIndexTradingModeProducer.__new__(mode.AIIndexTradingModeProducer)
                 producer.exchange_manager = self.exchange

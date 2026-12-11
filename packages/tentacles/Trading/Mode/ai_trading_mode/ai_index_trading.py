@@ -56,6 +56,7 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
         self._crypto_strategy_data = {}  # {cryptocurrency: strategy_data}
         self.time_frame_filter = commons_constants.CONFIG_WILDCARD
         self._bybe_analysis_lock = asyncio.Lock()
+        self._bybe_strategy_revision = 0
 
     def get_channels_registration(self):
         """
@@ -75,8 +76,21 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
         time_frame,
         trigger_source: str,
     ) -> None:
-        self._global_strategy_data = self._collect_global_strategy_data(matrix_id)
-        self._crypto_strategy_data = self._collect_crypto_strategy_data(matrix_id)
+        try:
+            global_data = copy.deepcopy(self._collect_global_strategy_data(matrix_id))
+            crypto_data = copy.deepcopy(self._collect_crypto_strategy_data(matrix_id))
+        except BaseException:
+            self._bybe_strategy_revision += 1
+            self.trading_mode._bybe_permit = None
+            self._global_strategy_data = {}
+            self._crypto_strategy_data = {}
+            raise
+        if (global_data != self._global_strategy_data or crypto_data != self._crypto_strategy_data
+                or not global_data or not crypto_data):
+            self._bybe_strategy_revision += 1
+            self.trading_mode._bybe_permit = None
+        self._global_strategy_data = global_data
+        self._crypto_strategy_data = crypto_data
         if self._global_strategy_data and self._crypto_strategy_data:
             await self._trigger_crypto_analysis(cryptocurrency, symbol, time_frame)
 
@@ -98,8 +112,9 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
         ):
             eval_note = evaluators_api.get_value(evaluated_strategy_node)
             note_description = evaluators_api.get_description(evaluated_strategy_node)
+            source_time = evaluators_api.get_time(evaluated_strategy_node)
             if not bybe_safety.valid_evaluation(eval_note, note_description,
-                    evaluators_api.get_time(evaluated_strategy_node),
+                    source_time,
                     self.exchange_manager.exchange.get_exchange_current_time(), 36 * 3600):
                 continue
             is_valid = evaluators_util.check_valid_eval_note(
@@ -121,6 +136,7 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
                 {
                     "eval_note": eval_note,
                     "description": note_description,
+                    "source_time": float(source_time),
                     "metadata": note_metadata,
                     MatrixChannel.CRYPTOCURRENCY_KEY: None,
                     MatrixChannel.SYMBOL_KEY: None,
@@ -186,8 +202,9 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
                     ):
                         eval_note = evaluators_api.get_value(evaluated_strategy_node)
                         note_description = evaluators_api.get_description(evaluated_strategy_node)
+                        source_time = evaluators_api.get_time(evaluated_strategy_node)
                         if not bybe_safety.valid_evaluation(eval_note, note_description,
-                                evaluators_api.get_time(evaluated_strategy_node),
+                                source_time,
                                 self.exchange_manager.exchange.get_exchange_current_time(), 2 * 3600):
                             continue
                         is_valid = evaluators_util.check_valid_eval_note(
@@ -211,6 +228,7 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
                             {
                                 "eval_note": eval_note,
                                 "description": note_description,
+                                "source_time": float(source_time),
                                 "metadata": note_metadata,
                                 MatrixChannel.CRYPTOCURRENCY_KEY: cryptocurrency,
                                 MatrixChannel.SYMBOL_KEY: symbol,
@@ -375,6 +393,13 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
         started = time.monotonic()
         snapshot = self._holdings_snapshot()
         state = self._build_agent_state()
+        revision = self._bybe_strategy_revision
+        try:
+            bybe_safety.strategy_freshness_budget(
+                state["global_strategy_data"], state["crypto_strategy_data"],
+                self.exchange_manager.exchange.get_exchange_current_time())
+        except ValueError:
+            return
         if state["orders"]["open_orders"]:
             self.logger.warning("BYBE skips analysis with open orders")
             return
@@ -427,7 +452,9 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
         if not bybe_safety.same_holdings(snapshot, self._holdings_snapshot()):
             self.logger.warning("BYBE holdings changed during analysis")
             return
-        if state["global_strategy_data"] != self._global_strategy_data or state["crypto_strategy_data"] != self._crypto_strategy_data:
+        if (revision != self._bybe_strategy_revision
+                or state["global_strategy_data"] != self._global_strategy_data
+                or state["crypto_strategy_data"] != self._crypto_strategy_data):
             self.logger.warning("BYBE discarded decision for changed strategy data")
             return
         try:
@@ -437,10 +464,13 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
                 raise ValueError("Non-indexed holding prevents complete allocation")
             targets = bybe_safety.validate_targets(distribution_output.distributions, allowed, state["reference_market"])
             bybe_safety.enforce_risk(targets, risk_output, state["reference_market"])
+            freshness_budget = bybe_safety.strategy_freshness_budget(
+                state["global_strategy_data"], state["crypto_strategy_data"],
+                self.exchange_manager.exchange.get_exchange_current_time())
         except (ValueError, TypeError, decimal.InvalidOperation) as err:
             self.logger.warning("BYBE rejected AI allocation: %s", err)
             return
-        await self._submit_validated_targets(targets, snapshot)
+        await self._submit_validated_targets(targets, snapshot, freshness_budget)
 
     def _build_agent_state(self) -> dict:
         """
@@ -461,8 +491,8 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
                                 for asset in set(cryptocurrencies) | {reference_market}}
 
         return {
-            "global_strategy_data": self._global_strategy_data,
-            "crypto_strategy_data": self._crypto_strategy_data,
+            "global_strategy_data": copy.deepcopy(self._global_strategy_data),
+            "crypto_strategy_data": copy.deepcopy(self._crypto_strategy_data),
             "cryptocurrencies": cryptocurrencies,
             "reference_market": reference_market,
             "portfolio": portfolio_state,
@@ -596,7 +626,9 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
         details["_bybe_permit_id"] = permit["id"]
         await super()._trigger_rebalance(details, dependencies)
 
-    async def _submit_validated_targets(self, targets, snapshot):
+    async def _submit_validated_targets(self, targets, snapshot, freshness_budget):
+        if not 0 < freshness_budget:
+            return
         if not paper_spot_only(self.exchange_manager):
             return
         if not bybe_safety.same_holdings(snapshot, self._holdings_snapshot()):
@@ -614,7 +646,7 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
         self.trading_mode.requires_initializing_appropriate_coins_distribution = False
         self.trading_mode._bybe_permit = {
             "id": time.monotonic_ns(),
-            "expires": time.monotonic() + bybe_safety.PERMIT_TTL,
+            "expires": time.monotonic() + min(bybe_safety.PERMIT_TTL, freshness_budget),
             "holdings": copy.deepcopy(snapshot),
             "targets": copy.deepcopy(self.trading_mode.ratio_per_asset),
         }

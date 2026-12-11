@@ -52,6 +52,20 @@ class SafetyTests(unittest.TestCase):
             self.assertFalse(policy.valid_evaluation(*args))
         self.assertTrue(policy.valid_evaluation(0.2, "valid", 100, 101, 30))
 
+    def test_strategy_freshness_budget(self):
+        now = 200000
+        def entry(age):
+            return {"eval_note": .2, "description": "valid", "source_time": now - age}
+        global_data = {"strategies": [entry(100)]}
+        crypto_data = {"BTC": {"strategies": [entry(7195)]}}
+        self.assertEqual(policy.strategy_freshness_budget(global_data, crypto_data, now), 5)
+        for bad in ({}, {"BTC": {}}, {"BTC": {"strategies": []}},
+                    {"BTC": {"strategies": [entry(7200)]}},
+                    {"BTC": {"strategies": [entry(-1)]}},
+                    {"BTC": {"strategies": [{"eval_note": 0, "description": "valid"}]}}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                policy.strategy_freshness_budget(global_data, bad, now)
+
     def test_holdings_revalidation(self):
         self.assertFalse(policy.same_holdings({"USDT": Decimal("100")},
                                               {"USDT": Decimal("99.99")}))

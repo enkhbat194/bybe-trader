@@ -90,3 +90,29 @@ def enforce_risk(targets, risk, reference):
         cap = decimal_value(caps[asset])
         if cap > 100 or weight > cap:
             raise ValueError("Target exceeds risk cap")
+
+
+def strategy_freshness_budget(global_data, crypto_data, now):
+    """Seconds until the oldest required evaluation expires; missing data fails closed."""
+    budgets = []
+    try:
+        if not global_data or not crypto_data:
+            raise ValueError("Missing strategy snapshot")
+        groups = [(global_data, 36 * 3600)]
+        groups.extend((data, 2 * 3600) for data in crypto_data.values())
+        for group, limit in groups:
+            if not group:
+                raise ValueError("Empty strategy group")
+            for entries in group.values():
+                if not entries:
+                    raise ValueError("Empty strategy entries")
+                for entry in entries:
+                    stamp = entry["source_time"]
+                    if not valid_evaluation(entry["eval_note"], entry["description"], stamp, now, limit):
+                        raise ValueError("Invalid or stale strategy evaluation")
+                    budgets.append(limit - (float(now) - float(stamp)))
+        if not budgets or min(budgets) <= 0:
+            raise ValueError("Strategy freshness budget exhausted")
+        return min(budgets)
+    except (KeyError, TypeError, AttributeError, OverflowError) as exc:
+        raise ValueError("Malformed strategy snapshot") from exc
