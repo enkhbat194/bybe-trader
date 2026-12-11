@@ -696,7 +696,7 @@ class LLMService(services.AbstractAIService):
         effective_tools = list(tools) if tools is not None else []
         
         # Auto-inject MCP tools if enabled
-        if self._should_auto_inject_mcp_tools() and self._mcp_tools:
+        if use_octobot_mcp is not False and self._should_auto_inject_mcp_tools() and self._mcp_tools:
             effective_tools = effective_tools + self._mcp_tools.copy()
         
         # Add OctoBot MCP tools if requested

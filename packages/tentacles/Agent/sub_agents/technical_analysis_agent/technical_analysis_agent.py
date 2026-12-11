@@ -92,6 +92,7 @@ class TechnicalAnalysisAIAgentProducer(ai_agent_channels.AbstractAIAgentChannelP
                 messages,
                 ai_service,
                 json_output=True,
+                read_only_analysis=True,
             )
             eval_note = float(parsed.get("eval_note", 0))
             eval_note_description = parsed.get("description", "Technical analysis")

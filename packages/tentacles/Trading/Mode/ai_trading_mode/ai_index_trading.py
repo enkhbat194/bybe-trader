@@ -356,6 +356,8 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
         if not trading_api.is_trader_simulated(self.exchange_manager):
             self.logger.warning("BYBE validation phase: AI live orders blocked")
             return
+        if self.trading_mode._bybe_permit is not None and time.monotonic() > self.trading_mode._bybe_permit["expires"]:
+            self.trading_mode._bybe_permit = None
         if self.trading_mode.is_processing_rebalance or self.trading_mode._bybe_permit is not None:
             return
         if self.trading_mode.reference_market_ratio != decimal.Decimal(1):
@@ -456,6 +458,8 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
         try:
             allowed = set(state["cryptocurrencies"])
             allowed.add(state["reference_market"])
+            if any(qty > 0 and asset not in allowed for asset, qty in state["portfolio"]["holdings"].items()):
+                raise ValueError("Non-indexed holding prevents complete allocation")
             targets = bybe_safety.validate_targets(distribution_output.distributions, allowed, state["reference_market"])
         except (ValueError, TypeError, decimal.InvalidOperation) as err:
             self.logger.warning("BYBE rejected AI allocation: %s", err)
@@ -588,6 +592,13 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
             self.trading_mode._bybe_permit = None
             return
         if not trading_api.is_trader_simulated(self.exchange_manager):
+            self.trading_mode._bybe_permit = None
+            return
+        try:
+            if not bybe_safety.same_holdings(permit["holdings"], self._holdings_snapshot()):
+                self.trading_mode._bybe_permit = None
+                return
+        except Exception:
             self.trading_mode._bybe_permit = None
             return
         await super().ensure_index()

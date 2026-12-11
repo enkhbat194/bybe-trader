@@ -21,6 +21,7 @@ import typing
 import octobot_commons.logging as logging
 
 import octobot_agents.agent.channels.agent as agent_channels
+from octobot_agents.agent.channels import bybe_read_only_cache
 import octobot_agents.constants as constants
 import octobot_agents.storage as storage
 import octobot_agents.enums as enums
@@ -277,6 +278,7 @@ class AbstractAIAgentChannelProducer(agent_channels.AbstractAgentChannelProducer
         memory_query: typing.Optional[str] = None,
         tools: typing.Optional[list] = None,
         return_tool_calls: bool = False,
+        read_only_analysis: bool = False,
     ) -> typing.Any:
         """
         Common LLM calling method with error handling and optional memory.
@@ -317,6 +319,32 @@ class AbstractAIAgentChannelProducer(agent_channels.AbstractAgentChannelProducer
             policy_model = llm_service.get_model_for_policy(self.MODEL_POLICY.value)
             if policy_model:
                 effective_model = policy_model
+
+        # Only a caller explicitly marked as read-only, without tools or memory,
+        # may use this cache. Trading/distribution/judge results never opt in.
+        if (read_only_analysis and json_output and effective_schema is not None
+                and not all_tools and not self.memory_manager.is_enabled()
+                and not return_tool_calls):
+            payload = {"agent": self.name, "version": self.AGENT_VERSION,
+                       "messages": messages, "model": effective_model or getattr(llm_service, "model", None),
+                       "max_tokens": self.max_tokens, "temperature": self.temperature,
+                       "schema": effective_schema.model_json_schema()}
+            cache = bybe_read_only_cache.service_cache(llm_service)
+
+            async def request():
+                result = await llm_service.get_completion(
+                    messages=messages, model=effective_model, max_tokens=self.max_tokens,
+                    temperature=self.temperature, json_output=True,
+                    response_schema=effective_schema, tools=[], use_octobot_mcp=False)
+                parsed = llm_service.parse_completion_response(result, json_output=True)
+                # Do not propagate malformed output or store it as analysis.
+                effective_schema.model_validate(parsed)
+                return parsed
+
+            def valid(result):
+                return isinstance(result, dict) and "error" not in result
+
+            return await cache.get_or_run(cache.key(payload), request, valid)
 
         # Call LLM with automatic tool calling orchestration if tools are available
         # Retry logic is handled by the service layer decorator
