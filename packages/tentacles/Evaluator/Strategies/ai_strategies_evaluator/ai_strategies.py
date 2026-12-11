@@ -14,6 +14,7 @@
 #  You should have received a copy of the GNU Lesser General Public
 #  License along with this library.
 import typing
+import math
 
 import octobot_commons.constants as common_constants
 import octobot_commons.enums as commons_enums
@@ -138,6 +139,13 @@ class BaseLLMAIStrategyEvaluator(evaluators.StrategyEvaluator):
         # returns a tuple as it is faster to create than a list
         return tuple(self.evaluator_types)
 
+    def _bybe_source_is_fresh(self, timestamp, exchange_name, matrix_id):
+        try:
+            age = float(self._get_exchange_current_time(exchange_name, matrix_id)) - float(timestamp)
+            return math.isfinite(age) and float(timestamp) > 0 and 0 <= age <= 36 * 3600
+        except (TypeError, ValueError, OverflowError):
+            return False
+
     async def _get_ai_service(self):
         ai_service = await services_api.get_ai_service(
             is_backtesting=self._is_in_backtesting()
@@ -170,6 +178,7 @@ class BaseLLMAIStrategyEvaluator(evaluators.StrategyEvaluator):
         
         # Create and run the team based on use_deep_agent config
         if self.use_deep_agent:
+            return common_constants.START_PENDING_EVAL_NOTE, "Error: Deep Agent not validated for BYBE"
             # Deep agents require langchain service explicitly
             team_class = DeepAgentEvaluatorTeam
             # Get langchain service for deep agents
@@ -371,7 +380,8 @@ class CryptoLLMAIStrategyEvaluator(BaseLLMAIStrategyEvaluator):
                 for ev in all_evaluations.values():
                     eval_note = evaluators_api.get_value(ev)
                     eval_note_type = evaluators_api.get_type(ev)
-                    if evaluators_util.check_valid_eval_note(
+                    source_time = evaluators_api.get_time(ev)
+                    if self._bybe_source_is_fresh(source_time, exchange_name, matrix_id) and evaluators_util.check_valid_eval_note(
                         eval_note,
                         eval_note_type,
                         evaluators_constants.EVALUATOR_EVAL_DEFAULT_TYPE,
@@ -380,6 +390,7 @@ class CryptoLLMAIStrategyEvaluator(BaseLLMAIStrategyEvaluator):
                             {
                                 "eval_note": eval_note,
                                 "eval_note_description": evaluators_api.get_description(ev) or "",
+                                "source_time": float(source_time),
                             }
                         )
                 if valid_evaluations:
@@ -493,9 +504,11 @@ class GlobalLLMAIStrategyEvaluator(BaseLLMAIStrategyEvaluator):
                 {
                     "eval_note": ev.node_value,
                     "eval_note_description": ev.node_description or "",
+                    "source_time": float(evaluators_api.get_time(ev)),
                 }
                 for ev in evaluations.values()
-                if evaluators_util.check_valid_eval_note(ev.node_value)
+                if self._bybe_source_is_fresh(evaluators_api.get_time(ev), exchange_name, matrix_id)
+                and evaluators_util.check_valid_eval_note(ev.node_value)
             ]
             if valid_evaluations:
                 aggregated_data[eval_type] = valid_evaluations

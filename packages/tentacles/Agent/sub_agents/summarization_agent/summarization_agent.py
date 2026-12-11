@@ -236,6 +236,8 @@ class SummarizationAIAgentProducer(ai_agent_channels.AbstractAIAgentChannelProdu
             return final_eval_note, final_eval_note_description
         except Exception as e:
             self.logger.error(f"Error in summarization: {e}")
+            if getattr(self, "_bybe_tool_free", False):
+                return common_constants.START_PENDING_EVAL_NOTE, "Error: AI synthesis failed"
             # Fallback: weighted average of agent results
             total_weight = 0.0
             weighted_sum = 0.0

@@ -346,6 +346,18 @@ class AbstractAIAgentChannelProducer(agent_channels.AbstractAgentChannelProducer
 
             return await cache.get_or_run(cache.key(payload), request, valid)
 
+        if getattr(self, "_bybe_tool_free", False):
+            if all_tools or self.memory_manager.is_enabled() or return_tool_calls:
+                raise ValueError("Tool use is not authorized in BYBE paper validation")
+            result = await llm_service.get_completion(
+                messages=messages, model=effective_model, max_tokens=self.max_tokens,
+                temperature=self.temperature, json_output=json_output,
+                response_schema=effective_schema, tools=[], use_octobot_mcp=False)
+            parsed = llm_service.parse_completion_response(result, json_output=json_output)
+            if effective_schema is not None and json_output:
+                effective_schema.model_validate(parsed)
+            return parsed
+
         # Call LLM with automatic tool calling orchestration if tools are available
         # Retry logic is handled by the service layer decorator
         if all_tools:

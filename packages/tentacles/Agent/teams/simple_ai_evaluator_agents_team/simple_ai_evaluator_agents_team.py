@@ -24,6 +24,8 @@ DAG Structure:
     RealTimeAnalysis ───┘
 """
 import typing
+import math
+import octobot_evaluators.enums as evaluator_enums
 
 import octobot_commons.constants as common_constants
 
@@ -160,7 +162,7 @@ class SimpleAIEvaluatorAgentsTeam(ai_agents_team.AbstractSyncAgentsTeamChannelPr
             ai_service=ai_service,
             team_name=self.TEAM_NAME,
             team_id=team_id,
-            self_improving=True,
+            self_improving=False,
         )
     
     async def run_with_data(
@@ -182,60 +184,42 @@ class SimpleAIEvaluatorAgentsTeam(ai_agents_team.AbstractSyncAgentsTeamChannelPr
             Tuple of (eval_note, eval_note_description).
         """
         self.clear_transient_files()
-        
-        initial_data = {
-            "aggregated_data": aggregated_data,
-            "missing_data_types": missing_data_types or [],
+        results = {}
+        types = {
+            TechnicalAnalysisAIAgentProducer: evaluator_enums.EvaluatorMatrixTypes.TA.value,
+            SentimentAnalysisAIAgentProducer: evaluator_enums.EvaluatorMatrixTypes.SOCIAL.value,
+            RealTimeAnalysisAIAgentProducer: evaluator_enums.EvaluatorMatrixTypes.REAL_TIME.value,
         }
-        
-        # Run the team
-        results = await self.run(initial_data)
-        
-        # Save analysis results to file system for debugging/audit
-        for agent_name, result in results.items():
-            self.save_analysis(agent_name.lower(), result)
-        
-        # Extract summarization result using the actual agent name
-        summarization_result = results.get(self.summarization_producer.name)
-        if summarization_result is None:
-            # Retry summarization only once if output is missing
-            self.logger.warning(
-                "Summarization agent did not produce output. Retrying summarization only."
-            )
+        for producer in self.agents:
+            if producer is self.summarization_producer:
+                continue
+            data_type = types.get(type(producer))
+            if not data_type or not aggregated_data.get(data_type):
+                return common_constants.START_PENDING_EVAL_NOTE, "Error: Missing required evaluator input"
+            producer._bybe_tool_free = True
+            if producer.memory_manager.is_enabled():
+                return common_constants.START_PENDING_EVAL_NOTE, "Error: Memory tools not authorized in evaluator"
+            result = await producer.execute(aggregated_data[data_type], self.ai_service)
+            if not isinstance(result, dict):
+                return common_constants.START_PENDING_EVAL_NOTE, "Error: Invalid evaluator output"
             try:
-                available_types = list(aggregated_data.keys())
-                missing_types = missing_data_types or []
-                total_expected = list(dict.fromkeys(available_types + missing_types))
-                context_info = {
-                    "missing_data_types": missing_types,
-                    "available_data_types": available_types,
-                    "total_expected_types": total_expected,
-                }
-                return await self.summarization_producer.execute(
-                    results,
-                    ai_service=self.ai_service,
-                    context_info=context_info,
-                )
-            except Exception as e:
-                self.logger.error(f"Summarization retry failed: {e}")
-                return common_constants.START_PENDING_EVAL_NOTE, "Error: Summarization agent did not produce output"
-
-        # Unwrap team result wrapper if present
-        if isinstance(summarization_result, dict) and "result" in summarization_result:
-            summarization_result = summarization_result.get("result")
-
-        # Handle tuple result from SummarizationAIAgentProducer
-        if isinstance(summarization_result, tuple):
-            return summarization_result
-        
-        # Handle dict result
-        try:
-            eval_note = summarization_result.get("eval_note", common_constants.START_PENDING_EVAL_NOTE)
-            description = summarization_result.get(
-                "eval_note_description",
-                summarization_result.get("description", ""),
-            )
-            return eval_note, description
-        except AttributeError:
-            # Not a dict, return as-is
-            return common_constants.START_PENDING_EVAL_NOTE, "Error: Unexpected result format from summarization agent"
+                value = float(result["eval_note"])
+                description = result["eval_note_description"]
+                confidence = float(result["confidence"])
+                if (not math.isfinite(value) or not -1 <= value <= 1
+                        or not math.isfinite(confidence) or not 0 < confidence <= 100
+                        or not isinstance(description, str) or not description.strip()
+                        or description.lower().startswith(("error", "no "))):
+                    raise ValueError("Incomplete evaluator result")
+            except (ValueError, TypeError, KeyError):
+                return common_constants.START_PENDING_EVAL_NOTE, "Error: Required analysis stage failed"
+            results[producer.name] = result
+            self.save_analysis(producer.name.lower(), result)
+        if not results:
+            return common_constants.START_PENDING_EVAL_NOTE, "Error: No usable analysis"
+        self.summarization_producer._bybe_tool_free = True
+        return await self.summarization_producer.execute(results, self.ai_service, context_info={
+            "missing_data_types": missing_data_types or [],
+            "available_data_types": list(aggregated_data),
+            "total_expected_types": list(aggregated_data) + (missing_data_types or []),
+        })

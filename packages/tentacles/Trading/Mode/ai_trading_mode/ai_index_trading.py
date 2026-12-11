@@ -36,8 +36,9 @@ import octobot_copy.enums as copy_enums
 
 from tentacles.Trading.Mode.ai_trading_mode import ai_index_distribution, bybe_safety
 from tentacles.Trading.Mode.index_trading_mode import index_trading
-from tentacles.Trading.Mode.ai_trading_mode.team import TradingAgentTeam
-from tentacles.Trading.Mode.ai_trading_mode.deep_agent_team import DeepAgentTradingTeam
+from tentacles.Agent.sub_agents.signal_agent import SignalAIAgentProducer
+from tentacles.Agent.sub_agents.risk_agent import RiskAIAgentProducer
+from tentacles.Agent.sub_agents.distribution_agent import DistributionAIAgentProducer
 
 # Data keys
 STRATEGY_DATA_KEY = "strategy_data"
@@ -376,59 +377,29 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
             return
         snapshot = self._holdings_snapshot()
         
-        self.logger.debug("Running TradingAgentTeam for portfolio distribution analysis...")
-        
-        # Create and run the team based on use_deep_agent config
-        use_deep_agent = self.trading_mode.config.get(AIIndexTradingMode.USE_DEEP_AGENT_KEY, False)
-        if use_deep_agent:
+        if self.trading_mode.config.get(AIIndexTradingMode.USE_DEEP_AGENT_KEY, False):
             self.logger.warning("BYBE Deep Agent execution is not validated; skipping")
             return
-        if use_deep_agent:
-            # Deep agents require langchain service explicitly
-            team_class = DeepAgentTradingTeam
-            # Get langchain service for deep agents
-            from tentacles.Services.Services_bases.langchain_service.langchain import LangChainService
-            langchain_service = await services_api.get_service(
-                LangChainService,
-                is_backtesting=self.exchange_manager.is_backtesting
-            )
-            team = team_class(ai_service=langchain_service or ai_service)
-        else:
-            team_class = TradingAgentTeam
-            team = team_class(ai_service=ai_service,
-                              model=self.trading_mode.config.get(AIIndexTradingMode.MODEL_KEY),
-                              max_tokens=self.trading_mode.config.get(AIIndexTradingMode.MAX_TOKENS_KEY),
-                              temperature=self.trading_mode.config.get(AIIndexTradingMode.TEMPERATURE_KEY))
-        
+        # Fixed, auditable stages replace the free-form manager/debate for this
+        # paper validation branch. No background self-improvement or tool access.
+        options = {
+            "channel": None,
+            "model": self.trading_mode.config.get(AIIndexTradingMode.MODEL_KEY),
+            "max_tokens": self.trading_mode.config.get(AIIndexTradingMode.MAX_TOKENS_KEY),
+            "temperature": self.trading_mode.config.get(AIIndexTradingMode.TEMPERATURE_KEY),
+            "enable_memory": False,
+        }
+        signal_agent = SignalAIAgentProducer(**options)
+        risk_agent = RiskAIAgentProducer(**options)
+        allocation_agent = DistributionAIAgentProducer(**options)
+        for producer in (signal_agent, risk_agent, allocation_agent):
+            producer._bybe_tool_free = True
         try:
-            distribution_output = await team.run_with_state(state)
-        except Exception as e:
-            self.logger.exception(f"TradingAgentTeam execution failed: {e}")
+            distribution_output, risk_output = await bybe_safety.run_validated_pipeline(
+                state, signal_agent, risk_agent, allocation_agent, ai_service)
+        except Exception as err:
+            self.logger.warning("BYBE pipeline rejected: %s", type(err).__name__)
             return
-
-        # Structured logging of debate/judge outputs when present
-        try:
-            debate_state = team.last_debate_state
-        except AttributeError:
-            debate_state = None
-        if debate_state:
-            if self.trading_mode.log_ai_decisions:
-                self.logger.info(
-                    "Debate state: %s",
-                    str(debate_state),
-                )
-            self.logger.debug(
-                "Debate history (%s entries), judge decisions (%s entries)",
-                len(debate_state.get("debate_history", [])),
-                len(debate_state.get("judge_decisions", [])),
-            )
-            for entry in debate_state.get("judge_decisions", []):
-                self.logger.debug(
-                    "Judge round %s: decision=%s reasoning=%s",
-                    entry.get("round"),
-                    entry.get("decision"),
-                    (entry.get("reasoning") or "")[:200],
-                )
 
         if distribution_output is None:
             self.logger.warning("Agent team returned no distribution output.")
@@ -461,6 +432,7 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
             if any(qty > 0 and asset not in allowed for asset, qty in state["portfolio"]["holdings"].items()):
                 raise ValueError("Non-indexed holding prevents complete allocation")
             targets = bybe_safety.validate_targets(distribution_output.distributions, allowed, state["reference_market"])
+            bybe_safety.enforce_risk(targets, risk_output, state["reference_market"])
         except (ValueError, TypeError, decimal.InvalidOperation) as err:
             self.logger.warning("BYBE rejected AI allocation: %s", err)
             return
@@ -474,20 +446,16 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
         orders_state = self._build_orders_state()
         current_distribution = bybe_safety.actual_weights(portfolio_state["holdings_value"])
 
-        # Get all traded symbols from exchange manager
-        traded_symbols = trading_api.get_trading_symbols(self.exchange_manager, include_additional_pairs=True)
-        # Extract both base and quote currencies (cryptocurrencies) from symbols
-        traded_cryptocurrencies = list(set(
-            currency for symbol in traded_symbols 
-            for currency in [symbol.base, symbol.quote]
-        ))
-        # Combine with indexed_coins to ensure all configured coins are included
-        indexed_cryptocurrencies = list(self.trading_mode.indexed_coins) if self.trading_mode.indexed_coins else []
-        # Merge and deduplicate
-        cryptocurrencies = list(set(traded_cryptocurrencies + indexed_cryptocurrencies))
-        
         reference_market = self.exchange_manager.exchange_personal_data.portfolio_manager.reference_market
-        
+        traded_symbols = trading_api.get_trading_symbols(self.exchange_manager, include_additional_pairs=True)
+        # Only configured spot pairs quoted in the reference currency may be targeted.
+        cryptocurrencies = sorted({symbol.base for symbol in traded_symbols
+                                    if symbol.quote == reference_market} & set(self.trading_mode.indexed_coins))
+        if not cryptocurrencies:
+            raise ValueError("No eligible indexed pairs")
+        current_distribution = {asset: current_distribution.get(asset, 0.0)
+                                for asset in set(cryptocurrencies) | {reference_market}}
+
         return {
             "global_strategy_data": self._global_strategy_data,
             "crypto_strategy_data": self._crypto_strategy_data,
@@ -602,6 +570,12 @@ class AIIndexTradingModeProducer(index_trading.IndexTradingModeProducer):
             self.trading_mode._bybe_permit = None
             return
         await super().ensure_index()
+
+    async def cancel_traded_pairs_open_orders_if_any(self):
+        # This paper-validation path never cancels existing orders.
+        if trading_api.get_open_orders(self.exchange_manager):
+            raise ValueError("Open orders appeared before rebalance")
+        return None
 
     async def _trigger_rebalance(self, rebalance_details, dependencies):
         permit = self.trading_mode._bybe_permit

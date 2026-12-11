@@ -58,3 +58,35 @@ def same_holdings(before, after):
     # Exact decimal strings are supplied by the caller; prices are intentionally
     # excluded because they move independently of holdings.
     return before == after
+
+
+async def run_validated_pipeline(state, signal_agent, risk_agent, allocation_agent, ai_service):
+    """A failed or absent stage never authorizes the next stage."""
+    signal = await signal_agent.execute(state, ai_service)
+    if not isinstance(signal, dict) or not signal.get("signal_synthesis"):
+        raise ValueError("Signal stage incomplete")
+    risk_state = dict(state, **signal)
+    risk = await risk_agent.execute(risk_state, ai_service)
+    if not isinstance(risk, dict) or not risk.get("risk_output"):
+        raise ValueError("Risk stage incomplete")
+    allocation = await allocation_agent.execute(dict(risk_state, **risk), ai_service)
+    if not isinstance(allocation, dict) or not allocation.get("distribution_output"):
+        raise ValueError("Allocation stage incomplete")
+    return allocation["distribution_output"], risk["risk_output"]
+
+
+def enforce_risk(targets, risk, reference):
+    if risk.metrics.overall_risk_level == "critical":
+        raise ValueError("Critical risk: automatic rebalancing refused")
+    reserve = decimal_value(risk.min_cash_reserve)
+    if reserve > 1 or targets[reference] < reserve * 100:
+        raise ValueError("Cash reserve below validated risk minimum")
+    caps = risk.max_allocation_per_asset or {}
+    for asset, weight in targets.items():
+        if asset == reference:
+            continue
+        if asset not in caps:
+            raise ValueError("Missing risk cap for " + asset)
+        cap = decimal_value(caps[asset])
+        if cap > 100 or weight > cap:
+            raise ValueError("Target exceeds risk cap")
