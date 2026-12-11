@@ -9,6 +9,7 @@ import socket
 import time
 from unittest.mock import patch
 import pytest
+import octobot_tentacles_manager.api as tentacles_manager_api
 import octobot_trading.api as trading_api
 import octobot_trading.enums as trading_enums
 import octobot_trading.exchanges as exchanges
@@ -24,8 +25,11 @@ async def test_paper_consumer_actual_market_fill_and_replay():
     def deny(*args, **kwargs):
         raise AssertionError("External network forbidden in BYBE paper-fill test")
     with patch.object(socket.socket, "connect", deny), patch.object(socket.socket, "connect_ex", deny), patch.object(socket, "getaddrinfo", deny):
-        mode, trader = await fixtures._get_tools()
+        trader = None
+        existing_tasks = set(asyncio.all_tasks())
         try:
+            tentacles_manager_api.reload_tentacle_info()
+            mode, trader = await asyncio.wait_for(fixtures._get_tools(), timeout=30)
             exchange = trader.exchange_manager
             assert isinstance(trader, exchanges.TraderSimulator)
             assert exchange.is_backtesting and ai_mode.paper_spot_only(exchange)
@@ -74,6 +78,15 @@ async def test_paper_consumer_actual_market_fill_and_replay():
             assert await consumer.create_new_orders(None, None, trading_enums.EvaluatorStates.NEUTRAL.value,
                                                     data=payload) == []
             assert ai_mode.portfolio_snapshot(exchange) == after
-            print("BYBE_REAL_SIMULATOR_FILL_PASS", flush=True)
         finally:
-            await fixtures._stop(trader.exchange_manager)
+            try:
+                if trader is not None:
+                    await asyncio.wait_for(fixtures._stop(trader.exchange_manager), timeout=15)
+            finally:
+                pending = set(asyncio.all_tasks()) - existing_tasks - {asyncio.current_task()}
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    _, remaining = await asyncio.wait(pending, timeout=5)
+                    assert not remaining, "Simulator tasks failed to stop"
+        print("BYBE_REAL_SIMULATOR_FILL_PASS", flush=True)
