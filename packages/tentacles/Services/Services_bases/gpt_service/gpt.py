@@ -49,6 +49,7 @@ import octobot.community as community
 
 from tentacles.Services.Services_bases.gpt_service import provider_adapters
 from tentacles.Services.Services_bases.gpt_service import rpm_limiter as rpm_limiter_module
+from tentacles.Services.Services_bases.gpt_service import nvidia_governor
 
 
 NO_SYSTEM_PROMPT_MODELS = [
@@ -1028,7 +1029,7 @@ class LLMService(services.AbstractAIService):
                 response_schema=response_schema,
             )
 
-            if self._rpm_limiter is not None:
+            if self._rpm_limiter is not None and not nvidia_governor.is_nvidia_url(self._get_base_url()):
                 await self._rpm_limiter.acquire()
             completions = await self._get_client().chat.completions.create(**api_kwargs)
             return self._process_chat_completion_response(completions, model)
@@ -1227,10 +1228,21 @@ class LLMService(services.AbstractAIService):
             openai.AsyncOpenAI: Cached client instance
         """
         if self._client is None:
+            base_url = self._get_base_url()
+            options = {}
+            if nvidia_governor.is_nvidia_url(base_url):
+                options["http_client"] = openai.DefaultAsyncHttpxClient(
+                    transport=nvidia_governor.NvidiaTransport(),
+                    follow_redirects=False,
+                )
+                options["max_retries"] = 0
+                self.logger.info("NVIDIA HTTP governor enabled (shared loop, %s RPM, no SDK retries)",
+                                 nvidia_governor.configured_rpm())
             self._client = openai.AsyncOpenAI(
                 api_key=self._get_api_key(),
-                base_url=self._get_base_url(),
+                base_url=base_url,
                 timeout=self.HTTP_TIMEOUT,
+                **options,
             )
         return self._client
 
@@ -1466,7 +1478,7 @@ class LLMService(services.AbstractAIService):
             if reasoning_effort and reasoning_effort in REASONING_EFFORT_VALUES:
                 responses_kwargs["reasoning"] = {"effort": reasoning_effort}
             
-            if self._rpm_limiter is not None:
+            if self._rpm_limiter is not None and not nvidia_governor.is_nvidia_url(self._get_base_url()):
                 await self._rpm_limiter.acquire()
             response = await self._get_client().responses.create(**responses_kwargs)
             return self._extract_responses_api_result(response, model)
@@ -1685,7 +1697,7 @@ class LLMService(services.AbstractAIService):
 
             if self._get_base_url():
                 self.logger.debug(f"Using custom LLM url: {self._get_base_url()}")
-            if self._rpm_limiter is not None:
+            if self._rpm_limiter is not None and not nvidia_governor.is_nvidia_url(self._get_base_url()):
                 await self._rpm_limiter.acquire()
             fetched_models = await self._get_client().models.list()
             if fetched_models.data:
